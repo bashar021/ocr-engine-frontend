@@ -23,7 +23,6 @@ import {
 import {
   Alert,
   App,
-  Badge,
   Button,
   Card,
   Checkbox,
@@ -78,10 +77,8 @@ import {
   listLabelJobs,
   promoteToDatabank,
   startFilterJob,
-  startLabelJob,
   startScrape,
   stopFilterJob,
-  stopLabelJob,
   stopSession,
   updateCategory,
   updateFilterPrompt,
@@ -252,7 +249,8 @@ function ImageThumbnail({
 // View 1: Spyder Page (Execution removed from main view, opened via "Run Spyder" modal)
 // ---------------------------------------------------------------------------
 
-export function SpyderPage() {
+export function SpyderPage({ mode = "spyder" }: { mode?: "spyder" | "spyder2" }) {
+  const isSpyder2 = mode === "spyder2";
   const navigate = useNavigate();
   const { message } = App.useApp();
   const queryClient = useQueryClient();
@@ -369,6 +367,7 @@ export function SpyderPage() {
       // Nothing selected = let the server use its defaults.
       sources: sources.length ? sources : undefined,
       max_per_source: maxPerSource,
+      skip_keyword_filter: isSpyder2,
     });
   }, [
     url,
@@ -379,6 +378,7 @@ export function SpyderPage() {
     categoryId,
     sources,
     maxPerSource,
+    isSpyder2,
     scrapeMutation,
     message,
   ]);
@@ -413,12 +413,22 @@ export function SpyderPage() {
         sources: prevSources.length ? prevSources : undefined,
         max_per_source:
           typeof cfg.max_per_source === "number" ? cfg.max_per_source : undefined,
+        skip_keyword_filter: isSpyder2,
       });
     },
-    [scrapeMutation, message],
+    [scrapeMutation, message, isSpyder2],
   );
 
-  const sessions = sessionsQuery.data?.sessions ?? [];
+  const rawSessions = sessionsQuery.data?.sessions ?? [];
+  const sessions = useMemo(
+    () =>
+      rawSessions.filter((s) =>
+        isSpyder2
+          ? Boolean(s.config?.skip_keyword_filter)
+          : !s.config?.skip_keyword_filter,
+      ),
+    [rawSessions, isSpyder2],
+  );
   const activeCount = sessions.filter(
     (s) => s.status === "pending" || s.status === "running",
   ).length;
@@ -717,7 +727,7 @@ export function SpyderPage() {
                   }}
                   className="bg-gradient-to-r from-blue-600 to-indigo-600 font-medium shadow-xs"
                 >
-                  Run Spyder
+                  {isSpyder2 ? "Run Spyder 2.0" : "Run Spyder"}
                 </Button>
                 <Button
                   icon={<ClearOutlined />}
@@ -869,9 +879,13 @@ export function SpyderPage() {
             <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-500 text-white shadow-xs">
               <ThunderboltOutlined />
             </div>
-            <span className="font-semibold text-slate-800">Run Spyder Harvester</span>
-            <Tag color="cyan" className="ml-2">
-              Bing + Wikimedia Parallel Crawler
+            <span className="font-semibold text-slate-800">
+              {isSpyder2 ? "Run Spyder 2.0 Harvester" : "Run Spyder Harvester"}
+            </span>
+            <Tag color={isSpyder2 ? "purple" : "cyan"} className="ml-2">
+              {isSpyder2
+                ? "No Keyword Pre-Filter · Saves Full Metadata"
+                : "Bing + Wikimedia Parallel Crawler"}
             </Tag>
           </div>
         }
@@ -1370,7 +1384,6 @@ export function ScrapeDataPage() {
   // Modals state
   const [selectedImage, setSelectedImage] = useState<ScraperImage | null>(null);
   const [getValueImage, setGetValueImage] = useState<ScraperImage | null>(null);
-  const [bulkLabelOpen, setBulkLabelOpen] = useState(false);
 
   // Sync state back to URL
   useEffect(() => {
@@ -1400,11 +1413,6 @@ export function ScrapeDataPage() {
   const categoriesQuery = useQuery({
     queryKey: ["scraper", "categories"],
     queryFn: getCategories,
-  });
-
-  const sessionsQuery = useQuery({
-    queryKey: ["scraper", "sessions"],
-    queryFn: () => getSessions({ limit: 100 }),
   });
 
   const statsQuery = useQuery({
@@ -1449,14 +1457,6 @@ export function ScrapeDataPage() {
         limit: pageSize,
         offset: (page - 1) * pageSize,
       }),
-  });
-
-  // Labeled count for the currently-selected category (one lightweight query).
-  const categoryLabeledQuery = useQuery({
-    queryKey: ["scraper", "images", "labeled-count", categoryFilter],
-    queryFn: () =>
-      getImages({ category_id: categoryFilter, has_ground_truth: true, limit: 1 }),
-    enabled: Boolean(categoryFilter),
   });
 
   // Mutations
@@ -1586,16 +1586,6 @@ export function ScrapeDataPage() {
     onError: (err) => message.error(getApiErrorMessage(err)),
   });
 
-  // T7 — start a backend bulk-label job for the whole active category.
-  const startLabelJobMutation = useMutation({
-    mutationFn: (categoryId: string) => startLabelJob({ category_id: categoryId }),
-    onSuccess: (job) => {
-      setLabelJobId(job.id);
-      message.success("Auto-label job started");
-    },
-    onError: (err) => message.error(getApiErrorMessage(err)),
-  });
-
   // Poll the active job; refetchInterval returns a number while pending/running
   // and false once terminal (same pattern the sessions query uses).
   const labelJobQuery = useQuery({
@@ -1608,14 +1598,6 @@ export function ScrapeDataPage() {
     },
   });
   const labelJob = labelJobQuery.data ?? null;
-  const labelJobActive =
-    labelJob?.status === "pending" || labelJob?.status === "running";
-
-  const stopLabelJobMutation = useMutation({
-    mutationFn: (id: string) => stopLabelJob(id),
-    onSuccess: () => void labelJobQuery.refetch(),
-    onError: (err) => message.error(getApiErrorMessage(err)),
-  });
 
   // Reconnect to a still-running job for this category when the page (re)mounts.
   useQuery({
@@ -1808,17 +1790,6 @@ export function ScrapeDataPage() {
     setSearchInput("");
     setPage(1);
   };
-
-  const isFiltered = Boolean(
-    categoryFilter ||
-      sessionFilter ||
-      gtFilter !== "all" ||
-      resFilter !== "all" ||
-      Boolean(providerFilter) ||
-      licensedOnly ||
-      sortBy !== "created_at_desc" ||
-      searchInput,
-  );
 
   const images = imagesQuery.data?.images ?? [];
   const total = imagesQuery.data?.total ?? 0;
@@ -3608,419 +3579,6 @@ function GetValueModal({
 }
 
 // ---------------------------------------------------------------------------
-// Bulk Auto-label Modal (Gemini AI) — client-side orchestration of per-image
-// extract calls across a selection, with a review step before saving.
-// ---------------------------------------------------------------------------
-
-interface BulkRow {
-  image: ScraperImage;
-  ocrType?: string;
-  value: string;
-  bbox?: ScraperBBox | null;
-  accepted: boolean;
-  error?: string;
-}
-
-function BulkLabelModal({
-  images,
-  categories,
-  onClose,
-  onDone,
-}: {
-  images: ScraperImage[];
-  categories: ScraperCategory[];
-  onClose: () => void;
-  onDone: () => void;
-}) {
-  const { message } = App.useApp();
-  const [phase, setPhase] = useState<"config" | "running" | "review">("config");
-  const [progress, setProgress] = useState(0);
-  const [rows, setRows] = useState<BulkRow[]>([]);
-  const [saving, setSaving] = useState(false);
-  const [apiKey, setApiKey] = useState("");
-  const [selectedPromptId, setSelectedPromptId] = useState("");
-  const [selectedModel, setSelectedModel] = useState("");
-  const [moveFailedToCategory, setMoveFailedToCategory] = useState(true);
-
-  const failedCategory = useMemo(
-    () =>
-      categories.find((c) =>
-        ["failed-in-labeling", "failed_in_labeling", "failed in labeling"].includes(
-          c.name.trim().toLowerCase(),
-        ),
-      ),
-    [categories],
-  );
-
-  const promptsQuery = useQuery({
-    queryKey: ["scraper", "prompts"],
-    queryFn: getGeminiPrompts,
-  });
-  const configQuery = useQuery({
-    queryKey: ["scraper", "gemini-config"],
-    queryFn: getGeminiConfig,
-  });
-
-  const ocrTypeOf = useCallback(
-    (img: ScraperImage) =>
-      img.category_id
-        ? categories.find((c) => c.id === img.category_id)?.ocr_type
-        : undefined,
-    [categories],
-  );
-
-  const dominantOcrType = images[0] ? ocrTypeOf(images[0]) : undefined;
-
-  // Default prompt derived from the selection's category (ocr_type), falling back
-  // to the first available prompt.
-  const defaultPromptId = useMemo(() => {
-    const prompts = promptsQuery.data;
-    if (!prompts || prompts.length === 0) return "";
-    const preferredId = dominantOcrType
-      ? PROMPT_BY_OCR_TYPE[dominantOcrType]
-      : undefined;
-    return (
-      (preferredId && prompts.find((p) => p.id === preferredId)?.id) ||
-      prompts[0].id
-    );
-  }, [promptsQuery.data, dominantOcrType]);
-  const effectivePromptId = selectedPromptId || defaultPromptId;
-
-  const serverHasKey = Boolean(configQuery.data?.has_api_key);
-  const effectiveModel =
-    selectedModel || configQuery.data?.default_model || "gemini-3.5-flash-lite";
-  const promptText =
-    promptsQuery.data?.find((p) => p.id === effectivePromptId)?.prompt ?? "";
-
-  const modelOptions =
-    configQuery.data?.available_models &&
-    configQuery.data.available_models.length > 0
-      ? configQuery.data.available_models.map((m) => ({
-          label: m.name,
-          value: m.id,
-        }))
-      : [
-          { label: "Gemini 3.5 Flash Lite", value: "gemini-3.5-flash-lite" },
-          { label: "Gemini 3.5 Flash", value: "gemini-3.5-flash" },
-        ];
-
-  const runExtraction = async () => {
-    if (!promptText.trim()) {
-      message.warning("Select a prompt first");
-      return;
-    }
-    setPhase("running");
-    setProgress(0);
-    const out: BulkRow[] = [];
-    for (let i = 0; i < images.length; i++) {
-      const img = images[i];
-      const ot = ocrTypeOf(img);
-      try {
-        const res = await extractWithGemini(img.id, {
-          prompt: promptText.trim(),
-          api_key: apiKey.trim() || undefined,
-          model: effectiveModel,
-        });
-        const value = res.extracted_value ?? "";
-        const err = validateGroundTruth(value, ot) ?? undefined;
-        out.push({
-          image: img,
-          ocrType: ot,
-          value,
-          bbox: res.bbox ?? null,
-          accepted: Boolean(value) && !err,
-          error: err,
-        });
-      } catch (e) {
-        out.push({
-          image: img,
-          ocrType: ot,
-          value: "",
-          accepted: false,
-          error: getApiErrorMessage(e),
-        });
-      }
-      setProgress(i + 1);
-    }
-    setRows(out);
-    setPhase("review");
-  };
-
-  const updateRow = (id: string, patch: Partial<BulkRow>) =>
-    setRows((prev) =>
-      prev.map((r) => {
-        if (r.image.id !== id) return r;
-        const next = { ...r, ...patch };
-        next.error = validateGroundTruth(next.value, next.ocrType) ?? undefined;
-        return next;
-      }),
-    );
-
-  const acceptedRows = rows.filter(
-    (r) => r.accepted && r.value.trim() && !r.error,
-  );
-  const failedRows = rows.filter(
-    (r) => !r.accepted || !r.value.trim() || Boolean(r.error),
-  );
-
-  const saveAccepted = async () => {
-    const shouldMoveFailed =
-      moveFailedToCategory && failedCategory && failedRows.length > 0;
-    if (acceptedRows.length === 0 && !shouldMoveFailed) {
-      message.warning("No accepted values to save or failed images to move");
-      return;
-    }
-    setSaving(true);
-    let saved = 0;
-    for (const r of acceptedRows) {
-      try {
-        await updateImageGroundTruth(r.image.id, r.value.trim(), r.bbox);
-        saved += 1;
-      } catch {
-        /* keep going; failed rows stay unsaved */
-      }
-    }
-
-    let movedCount = 0;
-    if (shouldMoveFailed) {
-      try {
-        const failedIds = failedRows.map((r) => r.image.id);
-        const res = await batchUpdateImageCategory(failedIds, failedCategory.id);
-        movedCount = res.updated_count ?? failedIds.length;
-      } catch (e) {
-        message.error(`Failed to move failed images: ${getApiErrorMessage(e)}`);
-      }
-    }
-    setSaving(false);
-
-    const parts: string[] = [];
-    if (saved > 0) {
-      parts.push(`Saved ground truth for ${saved} image${saved === 1 ? "" : "s"}`);
-    }
-    if (movedCount > 0) {
-      parts.push(
-        `moved ${movedCount} failed image${
-          movedCount === 1 ? "" : "s"
-        } to "${failedCategory?.name}"`,
-      );
-    }
-    if (parts.length > 0) {
-      message.success(parts.join("; "));
-    }
-    onDone();
-    onClose();
-  };
-
-  return (
-    <Modal
-      title={
-        <div className="flex items-center gap-2">
-          <ThunderboltOutlined className="text-amber-500" />
-          <span>
-            Auto-label {images.length} image{images.length === 1 ? "" : "s"}{" "}
-            (Gemini AI)
-          </span>
-        </div>
-      }
-      open
-      onCancel={onClose}
-      maskClosable={false}
-      width={760}
-      centered
-      footer={
-        phase === "review" ? (
-          <div className="flex items-center justify-between">
-            <Button onClick={onClose}>Close</Button>
-            <Button
-              type="primary"
-              loading={saving}
-              disabled={
-                acceptedRows.length === 0 &&
-                !(moveFailedToCategory && failedCategory && failedRows.length > 0)
-              }
-              onClick={() => void saveAccepted()}
-            >
-              {acceptedRows.length > 0
-                ? `Save ${acceptedRows.length} accepted${
-                    moveFailedToCategory && failedCategory && failedRows.length > 0
-                      ? ` & move ${failedRows.length} failed`
-                      : ""
-                  }`
-                : `Move ${failedRows.length} failed to '${failedCategory?.name}'`}
-            </Button>
-          </div>
-        ) : (
-          <div className="flex items-center justify-between">
-            <Button onClick={onClose} disabled={phase === "running"}>
-              Cancel
-            </Button>
-            <Button
-              type="primary"
-              icon={<ThunderboltOutlined />}
-              loading={phase === "running"}
-              onClick={() => void runExtraction()}
-            >
-              {phase === "running"
-                ? `Extracting ${progress}/${images.length}…`
-                : `Extract ${images.length}`}
-            </Button>
-          </div>
-        )
-      }
-    >
-      {phase !== "review" ? (
-        <div className="space-y-3 pt-2">
-          <Alert
-            type="info"
-            showIcon
-            message="Runs Gemini on each selected image one by one, then lets you review every value before anything is saved."
-          />
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-gray-700">
-                Prompt
-              </label>
-              <Select
-                value={effectivePromptId || undefined}
-                onChange={setSelectedPromptId}
-                loading={promptsQuery.isLoading}
-                options={(promptsQuery.data ?? []).map((p) => ({
-                  label: p.name,
-                  value: p.id,
-                }))}
-                style={{ width: "100%" }}
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-gray-700">
-                Model
-              </label>
-              <Select
-                value={effectiveModel}
-                onChange={setSelectedModel}
-                options={modelOptions}
-                style={{ width: "100%" }}
-              />
-            </div>
-          </div>
-          {!serverHasKey && (
-            <div>
-              <label className="mb-1 block text-xs font-medium text-gray-700">
-                Gemini API Key (used for this session only)
-              </label>
-              <Input.Password
-                size="small"
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                placeholder="Enter your Gemini API key"
-              />
-            </div>
-          )}
-          {phase === "running" && (
-            <Progress
-              percent={Math.round(
-                (progress / Math.max(1, images.length)) * 100,
-              )}
-            />
-          )}
-        </div>
-      ) : (
-        <div className="space-y-2 pt-2">
-          <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Review each value. Only accepted rows are saved.</span>
-            <span>
-              <span className="font-medium text-emerald-600">
-                {acceptedRows.length} accepted
-              </span>{" "}
-              ·{" "}
-              <span className="font-medium text-amber-600">
-                {failedRows.length} failed/skipped
-              </span>
-            </span>
-          </div>
-
-          {failedCategory && failedRows.length > 0 && (
-            <div className="flex items-center justify-between rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-              <div className="flex items-center gap-1.5">
-                <ExclamationCircleOutlined className="text-amber-600" />
-                <span>
-                  <strong>{failedRows.length}</strong> image
-                  {failedRows.length === 1 ? "" : "s"} failed or not accepted
-                </span>
-              </div>
-              <Checkbox
-                checked={moveFailedToCategory}
-                onChange={(e) => setMoveFailedToCategory(e.target.checked)}
-              >
-                <span className="text-xs">
-                  Move failed images to category{" "}
-                  <strong>&quot;{failedCategory.name}&quot;</strong>
-                </span>
-              </Checkbox>
-            </div>
-          )}
-
-          <div className="max-h-[52vh] space-y-2 overflow-auto pr-1">
-            {rows.map((r) => (
-              <div
-                key={r.image.id}
-                className="flex items-start gap-2 rounded-md border border-slate-200 p-2"
-              >
-                <Checkbox
-                  checked={r.accepted}
-                  onChange={(e) =>
-                    updateRow(r.image.id, { accepted: e.target.checked })
-                  }
-                  className="mt-1"
-                />
-                <ImageThumbnail
-                  imageId={r.image.id}
-                  altText={r.image.alt_text}
-                  className="h-12 w-12 shrink-0"
-                />
-                <div className="min-w-0 flex-1">
-                  <Input
-                    size="small"
-                    value={r.value}
-                    status={r.error ? "error" : undefined}
-                    onChange={(e) =>
-                      updateRow(r.image.id, { value: e.target.value })
-                    }
-                    placeholder="No value extracted"
-                  />
-                  {r.error ? (
-                    <div className="mt-0.5 text-[11px] text-red-500">
-                      {r.error}
-                    </div>
-                  ) : !r.value ? (
-                    <div className="mt-0.5 text-[11px] text-amber-600 italic">
-                      No value extracted by AI
-                    </div>
-                  ) : (
-                    r.bbox && (
-                      <Tag color="green" className="mt-1 text-[10px]">
-                        bbox ✓
-                      </Tag>
-                    )
-                  )}
-                  {moveFailedToCategory &&
-                    failedCategory &&
-                    (!r.accepted || !r.value.trim() || r.error) && (
-                      <Tag color="orange" className="mt-1 text-[10px]">
-                        → will move to {failedCategory.name}
-                      </Tag>
-                    )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-    </Modal>
-  );
-}
-
-// ---------------------------------------------------------------------------
 // Image Preview / Inspector Modal
 // ---------------------------------------------------------------------------
 
@@ -4030,14 +3588,12 @@ function ImagePreviewModal({
   onClose,
   onChangeCategory,
   onDelete,
-  onOpenGetValue,
 }: {
   image: ScraperImage;
   categories: ScraperCategory[];
   onClose: () => void;
   onChangeCategory: (categoryId: string | null) => void;
   onDelete: () => void;
-  onOpenGetValue?: () => void;
 }) {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -4138,6 +3694,19 @@ function ImagePreviewModal({
               <span className="flex-1 text-gray-800">{image.alt_text}</span>
             </div>
           )}
+          {image.context && Object.keys(image.context).length > 0 && (
+            <div className="rounded-md border border-slate-200 bg-slate-50 p-2.5 text-xs space-y-1">
+              <div className="font-semibold text-slate-600">Saved Image Metadata</div>
+              {Object.entries(image.context).map(([k, v]) =>
+                v !== null && v !== undefined && v !== "" ? (
+                  <div key={k} className="flex items-start gap-2">
+                    <span className="w-28 shrink-0 font-mono text-slate-500">{k}:</span>
+                    <span className="break-all text-slate-800">{String(v)}</span>
+                  </div>
+                ) : null,
+              )}
+            </div>
+          )}
           <div className="flex items-start gap-2">
             <span className="w-24 font-medium text-gray-500">Source URL:</span>
             <Typography.Link
@@ -4210,7 +3779,7 @@ function ImagePreviewModal({
 export function ScraperPage({
   defaultTab = "spyder",
 }: {
-  defaultTab?: "spyder" | "data" | "categories";
+  defaultTab?: "spyder" | "spyder2" | "data" | "categories";
 }) {
   const location = useLocation();
 
@@ -4223,5 +3792,11 @@ export function ScraperPage({
   ) {
     return <ScraperCategoriesPage />;
   }
-  return <SpyderPage />;
+  if (
+    location.pathname.startsWith("/scraper/spyder2") ||
+    defaultTab === "spyder2"
+  ) {
+    return <SpyderPage mode="spyder2" />;
+  }
+  return <SpyderPage mode="spyder" />;
 }

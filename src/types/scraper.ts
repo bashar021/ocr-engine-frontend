@@ -16,6 +16,7 @@ export interface ScraperSessionConfig {
   category_id?: string;
   sources?: string[];
   max_per_source?: number;
+  skip_keyword_filter?: boolean;
 }
 
 export type ScraperSessionStatus =

@@ -18,6 +18,7 @@ import {
   PlayCircleOutlined,
   PlusCircleOutlined,
   ProfileOutlined,
+  RocketOutlined,
   ScanOutlined,
   SettingOutlined,
   TagsOutlined,
@@ -203,6 +204,11 @@ export function AppSidebar() {
             key: "/scraper/spyder",
             icon: <ThunderboltOutlined />,
             label: <Link to="/scraper/spyder">Spyder</Link>,
+          },
+          {
+            key: "/scraper/spyder2",
+            icon: <RocketOutlined />,
+            label: <Link to="/scraper/spyder2">Spyder 2.0</Link>,
           },
           {
             key: "/scraper/data",
@@ -451,6 +457,7 @@ export function AppSidebar() {
     if (path.startsWith("/training")) return "/training/new-detector";
     if (path.startsWith("/scraper/data")) return "/scraper/data";
     if (path.startsWith("/scraper/categories")) return "/scraper/categories";
+    if (path.startsWith("/scraper/spyder2")) return "/scraper/spyder2";
     if (path.startsWith("/scraper/spyder") || path.startsWith("/scraper"))
       return "/scraper/spyder";
     return path;

@@ -173,6 +173,7 @@ export function AppRoutes() {
         <Route path="/ocr" element={<OcrPlaygroundPage />} />
         <Route path="/scraper" element={<Navigate to="/scraper/spyder" replace />} />
         <Route path="/scraper/spyder" element={<ScraperPage defaultTab="spyder" />} />
+        <Route path="/scraper/spyder2" element={<ScraperPage defaultTab="spyder2" />} />
         <Route path="/scraper/data" element={<ScraperPage defaultTab="data" />} />
         <Route path="/scraper/categories" element={<ScraperPage defaultTab="categories" />} />
         <Route path="/databank" element={<Navigate to="/databank/raw" replace />} />
