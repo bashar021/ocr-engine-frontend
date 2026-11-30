@@ -1,3 +1,11 @@
+export interface ScraperDataset {
+  id: string;
+  name: string;
+  description: string;
+  created_at: string;
+  image_count: number;
+}
+
 export interface ScraperCategory {
   id: string;
   name: string;
@@ -14,6 +22,7 @@ export interface ScraperSessionConfig {
   max_pages?: number;
   depth?: number;
   category_id?: string;
+  dataset_id?: string | null;
   sources?: string[];
   max_per_source?: number;
   skip_keyword_filter?: boolean;

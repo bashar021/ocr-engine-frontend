@@ -1,6 +1,7 @@
 import {
   AppstoreOutlined,
   CheckCircleOutlined,
+  CheckOutlined,
   ClearOutlined,
   CompassOutlined,
   DatabaseOutlined,
@@ -9,16 +10,23 @@ import {
   ExclamationCircleOutlined,
   EyeOutlined,
   FilterOutlined,
+  LeftOutlined,
   MoreOutlined,
   PictureOutlined,
   PlusOutlined,
   ReloadOutlined,
+  RightOutlined,
   RocketOutlined,
+  ScissorOutlined,
   SearchOutlined,
   StopOutlined,
+  SwapOutlined,
   TableOutlined,
   TagsOutlined,
   ThunderboltOutlined,
+  UndoOutlined,
+  ZoomInOutlined,
+  ZoomOutOutlined,
 } from "@ant-design/icons";
 import {
   Alert,
@@ -28,6 +36,7 @@ import {
   Checkbox,
   Col,
   Collapse,
+  Divider,
   Dropdown,
   Empty,
   Input,
@@ -54,11 +63,15 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { getApiErrorMessage } from "@/api/client";
+import { OcrImageViewer } from "@/components/ocr/OcrImageViewer";
+import type { OcrBoundingBox } from "@/types/ocr";
 import {
+  batchAssignDataset,
   batchDeleteImages,
   batchUpdateImageCategory,
   createCategory,
   createFilterPrompt,
+  createScraperDataset,
   deleteCategory,
   deleteFilterPrompt,
   deleteImage,
@@ -71,6 +84,7 @@ import {
   getImageBlob,
   getImages,
   getLabelJob,
+  getScraperDatasets,
   getSessions,
   getStats,
   listFilterJobs,
@@ -286,7 +300,7 @@ export function SpyderPage({ mode = "spyder" }: { mode?: "spyder" | "spyder2" })
 
   const categoriesQuery = useQuery({
     queryKey: ["scraper", "categories"],
-    queryFn: getCategories,
+    queryFn: () => getCategories(),
   });
 
   const sessionsQuery = useQuery({
@@ -1350,6 +1364,14 @@ export function ScrapeDataPage() {
   const [searchInput, setSearchInput] = useState(searchParams.get("search") || "");
   const debouncedSearch = useDebounce(searchInput, 400);
 
+  // Scraped Data datasets (create & switch inside Scrape Data tab)
+  const [activeDatasetId, setActiveDatasetId] = useState<string | undefined>(
+    searchParams.get("dataset_id") || undefined,
+  );
+  const [createDatasetModalOpen, setCreateDatasetModalOpen] = useState(false);
+  const [newDatasetName, setNewDatasetName] = useState("");
+  const [newDatasetDesc, setNewDatasetDesc] = useState("");
+
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(24);
   const [viewMode, setViewMode] = useState<"table" | "gallery">("table");
@@ -1371,9 +1393,7 @@ export function ScrapeDataPage() {
   const [filterJobId, setFilterJobId] = useState<string | null>(null);
   const [filterModalOpen, setFilterModalOpen] = useState(false);
   const [filterScope, setFilterScope] = useState<"unlabeled" | "all" | "selected">("unlabeled");
-  const [filterGarbageCategory, setFilterGarbageCategory] = useState<string | undefined>();
-  const [filterValidCategory, setFilterValidCategory] = useState<string | undefined>();
-  const [filterEngine, setFilterEngine] = useState<"mirage" | "ollama">("mirage");
+  const [filterEngine, setFilterEngine] = useState<"smolvlm2" | "mirage" | "ollama">("smolvlm2");
   const [filterModel, setFilterModel] = useState<string>("qwen2.5vl:7b");
   const [selectedPromptId, setSelectedPromptId] = useState<string>("builtin-car-odometer-only");
   const [customPromptText, setCustomPromptText] = useState<string>("");
@@ -1406,18 +1426,71 @@ export function ScrapeDataPage() {
     if (debouncedSearch) next.set("search", debouncedSearch);
     else next.delete("search");
 
+    if (activeDatasetId) next.set("dataset_id", activeDatasetId);
+    else next.delete("dataset_id");
+
     setSearchParams(next, { replace: true });
-  }, [categoryFilter, sessionFilter, gtFilter, resFilter, sortBy, debouncedSearch, setSearchParams, searchParams]);
+  }, [categoryFilter, sessionFilter, gtFilter, resFilter, sortBy, debouncedSearch, activeDatasetId, setSearchParams, searchParams]);
 
   // Queries
+  const scraperDatasetsQuery = useQuery({
+    queryKey: ["scraper", "datasets"],
+    queryFn: getScraperDatasets,
+  });
+
+  // Default to scraped-dataset-1 (or the first available dataset) when none is selected
+  useEffect(() => {
+    const datasets = scraperDatasetsQuery.data;
+    if (!datasets || datasets.length === 0) return;
+    if (activeDatasetId && datasets.some((d) => d.id === activeDatasetId)) return;
+    const preferred =
+      datasets.find((d) => d.name.trim().toLowerCase() === "scraped-dataset-1") ??
+      datasets[0];
+    if (preferred) {
+      setActiveDatasetId(preferred.id);
+    }
+  }, [scraperDatasetsQuery.data, activeDatasetId]);
+
+  const datasetReady =
+    Boolean(activeDatasetId) ||
+    (scraperDatasetsQuery.isFetched && (scraperDatasetsQuery.data?.length ?? 0) === 0);
+
+  const createDatasetMutation = useMutation({
+    mutationFn: ({ name, description }: { name: string; description?: string }) =>
+      createScraperDataset(name, description),
+    onSuccess: (created) => {
+      message.success(`Dataset "${created.name}" created`);
+      setCreateDatasetModalOpen(false);
+      setNewDatasetName("");
+      setNewDatasetDesc("");
+      setActiveDatasetId(created.id);
+      setPage(1);
+      void queryClient.invalidateQueries({ queryKey: ["scraper"] });
+    },
+    onError: (err) => message.error(getApiErrorMessage(err)),
+  });
+
+  const batchAssignDatasetMutation = useMutation({
+    mutationFn: ({ imageIds, datasetId }: { imageIds: string[]; datasetId: string | null }) =>
+      batchAssignDataset(imageIds, datasetId),
+    onSuccess: (res) => {
+      message.success(`Updated dataset for ${res.updated_count} image(s)`);
+      setSelectedIds([]);
+      void queryClient.invalidateQueries({ queryKey: ["scraper"] });
+    },
+    onError: (err) => message.error(getApiErrorMessage(err)),
+  });
+
   const categoriesQuery = useQuery({
-    queryKey: ["scraper", "categories"],
-    queryFn: getCategories,
+    queryKey: ["scraper", "categories", activeDatasetId],
+    queryFn: () => getCategories(activeDatasetId),
+    enabled: datasetReady,
   });
 
   const statsQuery = useQuery({
-    queryKey: ["scraper", "stats"],
-    queryFn: getStats,
+    queryKey: ["scraper", "stats", activeDatasetId],
+    queryFn: () => getStats(activeDatasetId),
+    enabled: datasetReady,
   });
 
   // Calculate resolution limits based on filter
@@ -1432,6 +1505,7 @@ export function ScrapeDataPage() {
     queryKey: [
       "scraper",
       "images",
+      activeDatasetId,
       categoryFilter,
       sessionFilter,
       gtFilter,
@@ -1443,10 +1517,12 @@ export function ScrapeDataPage() {
       page,
       pageSize,
     ],
+    enabled: datasetReady,
     queryFn: () =>
       getImages({
         category_id: categoryFilter,
         session_id: sessionFilter,
+        dataset_id: activeDatasetId,
         search: debouncedSearch || undefined,
         has_ground_truth:
           gtFilter === "with_gt" ? true : gtFilter === "without_gt" ? false : undefined,
@@ -1657,6 +1733,7 @@ export function ScrapeDataPage() {
   const startFilterJobMutation = useMutation({
     mutationFn: (params: {
       category_id?: string;
+      dataset_id?: string;
       garbage_category_id?: string;
       valid_category_id?: string;
       image_ids?: string[];
@@ -1667,7 +1744,12 @@ export function ScrapeDataPage() {
     onSuccess: (job) => {
       setFilterJobId(job.id);
       setFilterModalOpen(false);
-      const label = job.model === "mirage" ? "Mirage VLM" : job.model || "Ollama Vision";
+      const label =
+        job.model === "smolvlm2" || job.model?.toLowerCase().includes("smolvlm")
+          ? "SmolVLM2 (Apple MLX)"
+          : job.model === "mirage"
+            ? "Mirage VLM"
+            : job.model || "Ollama Vision";
       message.success(`AI Garbage Filter job started with ${label}`);
     },
     onError: (err) => message.error(getApiErrorMessage(err)),
@@ -1794,6 +1876,32 @@ export function ScrapeDataPage() {
   const images = imagesQuery.data?.images ?? [];
   const total = imagesQuery.data?.total ?? 0;
   const stats = statsQuery.data;
+
+  const currentSelectedIndex = selectedImage
+    ? images.findIndex((im) => im.id === selectedImage.id)
+    : -1;
+  const hasSelectedPrev = currentSelectedIndex > 0;
+  const hasSelectedNext =
+    currentSelectedIndex >= 0 && currentSelectedIndex < images.length - 1;
+  const handleSelectedPrev = () => {
+    if (hasSelectedPrev) setSelectedImage(images[currentSelectedIndex - 1]);
+  };
+  const handleSelectedNext = () => {
+    if (hasSelectedNext) setSelectedImage(images[currentSelectedIndex + 1]);
+  };
+
+  const currentGetValueIndex = getValueImage
+    ? images.findIndex((im) => im.id === getValueImage.id)
+    : -1;
+  const hasGetValuePrev = currentGetValueIndex > 0;
+  const hasGetValueNext =
+    currentGetValueIndex >= 0 && currentGetValueIndex < images.length - 1;
+  const handleGetValuePrev = () => {
+    if (hasGetValuePrev) setGetValueImage(images[currentGetValueIndex - 1]);
+  };
+  const handleGetValueNext = () => {
+    if (hasGetValueNext) setGetValueImage(images[currentGetValueIndex + 1]);
+  };
 
   // Table columns definition
   const columns: ColumnsType<ScraperImage> = [
@@ -2117,9 +2225,78 @@ export function ScrapeDataPage() {
                 >
                   Refresh
                 </Button>
+                {activeDatasetId && (
+                  <Tag
+                    color="blue"
+                    className="m-0 flex items-center gap-1 py-0.5 text-xs font-medium"
+                  >
+                    <DatabaseOutlined />
+                    <span>
+                      {(scraperDatasetsQuery.data ?? []).find((d) => d.id === activeDatasetId)?.name ??
+                        "Dataset"}
+                    </span>
+                  </Tag>
+                )}
                 <Dropdown
                   menu={{
                     items: [
+                      {
+                        key: "create-dataset",
+                        icon: <PlusOutlined className="text-blue-600" />,
+                        label: "Create Dataset",
+                        onClick: () => {
+                          setNewDatasetName("");
+                          setNewDatasetDesc("");
+                          setCreateDatasetModalOpen(true);
+                        },
+                      },
+                      {
+                        key: "switch-dataset",
+                        icon: <SwapOutlined className="text-indigo-600" />,
+                        label: "Switch Dataset",
+                        children: (scraperDatasetsQuery.data ?? []).map((ds) => ({
+                          key: `ds-${ds.id}`,
+                          icon:
+                            activeDatasetId === ds.id ? (
+                              <CheckOutlined className="text-blue-600" />
+                            ) : undefined,
+                          label: `${ds.name} (${ds.image_count})`,
+                          onClick: () => {
+                            setActiveDatasetId(ds.id);
+                            setPage(1);
+                          },
+                        })),
+                      },
+                      ...(selectedIds.length > 0
+                        ? [
+                            {
+                              key: "assign-dataset",
+                              icon: <DatabaseOutlined className="text-teal-600" />,
+                              label: `Move ${selectedIds.length} Selected to Dataset`,
+                              children: [
+                                ...(scraperDatasetsQuery.data ?? []).map((ds) => ({
+                                  key: `move-ds-${ds.id}`,
+                                  label: ds.name,
+                                  onClick: () =>
+                                    batchAssignDatasetMutation.mutate({
+                                      imageIds: selectedIds,
+                                      datasetId: ds.id,
+                                    }),
+                                })),
+                                {
+                                  key: "move-ds-none",
+                                  label: "Unassigned (Remove from dataset)",
+                                  onClick: () =>
+                                    batchAssignDatasetMutation.mutate({
+                                      imageIds: selectedIds,
+                                      datasetId: null,
+                                    }),
+                                },
+                              ],
+                            },
+                          ]
+                        : []),
+                      { type: "divider" as const },
                       {
                         key: "transfer-to-dataset",
                         icon: <DatabaseOutlined className="text-cyan-600" />,
@@ -2257,9 +2434,12 @@ export function ScrapeDataPage() {
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2 text-xs text-slate-600">
                 <span className="font-medium text-purple-700">
-                  {filterJob.model === "mirage"
-                    ? "Mirage VLM Garbage Filter:"
-                    : `Ollama (${filterJob.model || "qwen2.5vl:7b"}) Garbage Filter:`}
+                  {filterJob.model === "smolvlm2" ||
+                  filterJob.model?.toLowerCase().includes("smolvlm")
+                    ? "SmolVLM2 (Apple MLX) Garbage Filter:"
+                    : filterJob.model === "mirage"
+                      ? "Mirage VLM Garbage Filter:"
+                      : `Ollama (${filterJob.model || "qwen2.5vl:7b"}) Garbage Filter:`}
                 </span>
                 <Tag
                   color={
@@ -2519,7 +2699,7 @@ export function ScrapeDataPage() {
             pageSize={pageSize}
             total={total}
             showSizeChanger
-            pageSizeOptions={["24", "48", "96"]}
+            pageSizeOptions={["12", "24", "48", "96", "150", "200", "500"]}
             onChange={(p, ps) => {
               setPage(p);
               setPageSize(ps);
@@ -2558,12 +2738,68 @@ export function ScrapeDataPage() {
           </div>
         </Modal>
 
+        {/* Create Scraped Data Dataset Modal */}
+        <Modal
+          title="Create Scraped Dataset"
+          open={createDatasetModalOpen}
+          onCancel={() => setCreateDatasetModalOpen(false)}
+          onOk={() => {
+            if (!newDatasetName.trim()) {
+              message.warning("Dataset name is required");
+              return;
+            }
+            createDatasetMutation.mutate({
+              name: newDatasetName.trim(),
+              description: newDatasetDesc.trim() || undefined,
+            });
+          }}
+          okText="Create & Switch"
+          confirmLoading={createDatasetMutation.isPending}
+        >
+          <div className="space-y-3 pt-2">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                Dataset Name
+              </label>
+              <Input
+                placeholder="e.g. Odometer Batch 2"
+                value={newDatasetName}
+                onChange={(e) => setNewDatasetName(e.target.value)}
+                onPressEnter={() => {
+                  if (newDatasetName.trim()) {
+                    createDatasetMutation.mutate({
+                      name: newDatasetName.trim(),
+                      description: newDatasetDesc.trim() || undefined,
+                    });
+                  }
+                }}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                Description (optional)
+              </label>
+              <Input.TextArea
+                rows={2}
+                placeholder="Notes about this scraped dataset..."
+                value={newDatasetDesc}
+                onChange={(e) => setNewDatasetDesc(e.target.value)}
+              />
+            </div>
+          </div>
+        </Modal>
+
         {/* Image Preview / Inspector Modal */}
         {selectedImage && (
           <ImagePreviewModal
-            key={selectedImage.id}
             image={selectedImage}
             categories={categoriesQuery.data ?? []}
+            hasPrev={hasSelectedPrev}
+            hasNext={hasSelectedNext}
+            onPrev={handleSelectedPrev}
+            onNext={handleSelectedNext}
+            currentIndex={currentSelectedIndex}
+            totalCount={images.length}
             onClose={() => setSelectedImage(null)}
             onChangeCategory={(catId) =>
               handleCategoryChange(selectedImage.id, catId)
@@ -2572,17 +2808,26 @@ export function ScrapeDataPage() {
           />
         )}
 
-        {/* Get Value (Gemini AI) Modal */}
+        {/* Get Value (Gemini AI) / Review Modal */}
         {getValueImage && (
           <GetValueModal
-            key={getValueImage.id}
             image={getValueImage}
+            categories={categoriesQuery.data ?? []}
             ocrType={
               categoriesQuery.data?.find(
                 (c) => c.id === getValueImage.category_id,
               )?.ocr_type
             }
+            hasPrev={hasGetValuePrev}
+            hasNext={hasGetValueNext}
+            onPrev={handleGetValuePrev}
+            onNext={handleGetValueNext}
+            currentIndex={currentGetValueIndex}
+            totalCount={images.length}
             onClose={() => setGetValueImage(null)}
+            onChangeCategory={(catId) =>
+              handleCategoryChange(getValueImage.id, catId)
+            }
             onSaved={(updated) => {
               queryClient.invalidateQueries({ queryKey: ["scraper", "images"] });
               queryClient.invalidateQueries({ queryKey: ["scraper", "stats"] });
@@ -2707,16 +2952,27 @@ export function ScrapeDataPage() {
                   message.warning("Please provide or select a prompt.");
                   return;
                 }
+                const allCategories = categoriesQuery.data ?? [];
+                const findCatId = (target: string) =>
+                  allCategories.find(
+                    (c) => c.name.trim().toLowerCase() === target,
+                  )?.id;
+                const rawCategoryId = findCatId("raw") ?? categoryFilter;
+                const filteredCategoryId = findCatId("filtered");
+                const garbageCategoryId = findCatId("garbage");
                 startFilterJobMutation.mutate({
-                  category_id: filterScope !== "selected" ? categoryFilter : undefined,
-                  garbage_category_id: filterGarbageCategory,
-                  valid_category_id: filterValidCategory,
+                  category_id: filterScope !== "selected" ? rawCategoryId : undefined,
+                  dataset_id: filterScope !== "selected" ? activeDatasetId : undefined,
+                  garbage_category_id: garbageCategoryId,
+                  valid_category_id: filteredCategoryId,
                   image_ids: filterScope === "selected" ? selectedIds : undefined,
                   prompt: customPromptText.trim(),
                   model:
-                    filterEngine === "mirage"
-                      ? "mirage"
-                      : filterModel.trim() || "qwen2.5vl:7b",
+                    filterEngine === "smolvlm2"
+                      ? "smolvlm2"
+                      : filterEngine === "mirage"
+                        ? "mirage"
+                        : filterModel.trim() || "qwen2.5vl:7b",
                   unlabeled_only: filterScope === "unlabeled",
                 });
               }}
@@ -2726,82 +2982,56 @@ export function ScrapeDataPage() {
           ]}
         >
           <div className="space-y-4 pt-2">
-            <Alert
-              type="info"
-              showIcon
-              message="Pre-labeling Garbage Data Cleaner"
-              description="Choose Mirage VLM (fast on-device local filtering, ~22MB) or an Ollama Vision Model (e.g. qwen2.5vl:7b) to filter out irrelevant images before labeling. Progress updates live in the background."
+            <Collapse
+              size="small"
+              className="border-blue-200 bg-blue-50/50"
+              items={[
+                {
+                  key: "pre-labeling-cleaner",
+                  label: (
+                    <span className="text-xs font-medium text-blue-900">
+                      Pre-labeling Garbage Data Cleaner
+                    </span>
+                  ),
+                  children: (
+                    <div className="text-xs text-slate-600">
+                      Choose SmolVLM2 2.2B (native Apple Silicon MLX), Mirage VLM, or an Ollama Vision Model (e.g. qwen2.5vl:3b / qwen2.5vl:7b) to filter out irrelevant images before labeling. Progress updates live in the background.
+                    </div>
+                  ),
+                },
+              ]}
             />
 
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">
-                1. Filter Scope
-              </label>
-              <Segmented
-                value={filterScope}
-                onChange={(val) => setFilterScope(val as "unlabeled" | "all" | "selected")}
-                options={[
-                  { label: "Unlabeled Only", value: "unlabeled" },
-                  { label: "All in Category", value: "all" },
-                  ...(selectedIds.length > 0
-                    ? [{ label: `Selected Images (${selectedIds.length})`, value: "selected" }]
-                    : []),
-                ]}
-              />
-            </div>
-
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-2 gap-4">
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  2. Garbage Category
+                  1. Filter Scope
                 </label>
-                <Select
-                  placeholder="Auto (creates 'garbage' category)"
-                  allowClear
-                  value={filterGarbageCategory}
-                  onChange={setFilterGarbageCategory}
-                  options={(categoriesQuery.data ?? []).map((c) => ({
-                    label: c.name,
-                    value: c.id,
-                  }))}
-                  style={{ width: "100%" }}
+                <Segmented
+                  value={filterScope}
+                  onChange={(val) => setFilterScope(val as "unlabeled" | "all" | "selected")}
+                  options={[
+                    { label: "Unlabeled Only", value: "unlabeled" },
+                    { label: "All in Raw", value: "all" },
+                    ...(selectedIds.length > 0
+                      ? [{ label: `Selected (${selectedIds.length})`, value: "selected" }]
+                      : []),
+                  ]}
                 />
-                <span className="text-[11px] text-slate-400">
-                  Garbage & failed images move here.
-                </span>
               </div>
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  3. OK Images Category
-                </label>
-                <Select
-                  placeholder="Keep in current category"
-                  allowClear
-                  value={filterValidCategory}
-                  onChange={setFilterValidCategory}
-                  options={(categoriesQuery.data ?? []).map((c) => ({
-                    label: c.name,
-                    value: c.id,
-                  }))}
-                  style={{ width: "100%" }}
-                />
-                <span className="text-[11px] text-slate-400">
-                  Optional destination for OK images.
-                </span>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  4. Vision Model
+                  2. Vision Model
                 </label>
                 <Select
                   value={filterEngine}
                   onChange={(v) => {
-                    const nextEngine = v as "mirage" | "ollama";
+                    const nextEngine = v as "smolvlm2" | "mirage" | "ollama";
                     setFilterEngine(nextEngine);
                     const targetPromptId =
-                      nextEngine === "mirage"
-                        ? "builtin-car-odometer-only"
-                        : "builtin-odometer-meter";
+                      nextEngine === "ollama"
+                        ? "builtin-odometer-meter"
+                        : "builtin-car-odometer-only";
                     const matched = filterPrompts.find((p) => p.id === targetPromptId);
                     if (matched) {
                       setSelectedPromptId(matched.id);
@@ -2809,7 +3039,8 @@ export function ScrapeDataPage() {
                     }
                   }}
                   options={[
-                    { label: "Mirage VLM (Local Fast)", value: "mirage" },
+                    { label: "SmolVLM2 2.2B (Apple MLX)", value: "smolvlm2" },
+                    { label: "Mirage VLM (Cactus)", value: "mirage" },
                     { label: "Ollama Vision Model", value: "ollama" },
                   ]}
                   style={{ width: "100%" }}
@@ -2822,8 +3053,12 @@ export function ScrapeDataPage() {
                     onChange={(e) => setFilterModel(e.target.value)}
                     placeholder="qwen2.5vl:7b"
                   />
-                ) : (
+                ) : filterEngine === "smolvlm2" ? (
                   <span className="mt-1 block text-[11px] text-emerald-600">
+                    Native Apple Silicon MLX (mlx-community/SmolVLM2-2.2B-Instruct-mlx)
+                  </span>
+                ) : (
+                  <span className="mt-1 block text-[11px] text-slate-500">
                     On-device Cactus Mirage (~22MB, zero external server)
                   </span>
                 )}
@@ -2833,7 +3068,7 @@ export function ScrapeDataPage() {
             <div>
               <div className="mb-1 flex items-center justify-between">
                 <label className="text-xs font-semibold text-slate-700">
-                  5. Select or Reuse Saved Prompts
+                  3. Select or Reuse Saved Prompts
                 </label>
                 <Space size="small">
                   <Button
@@ -2972,7 +3207,7 @@ export function ScraperCategoriesPage() {
 
   const categoriesQuery = useQuery({
     queryKey: ["scraper", "categories"],
-    queryFn: getCategories,
+    queryFn: () => getCategories(),
   });
 
   const createMutation = useMutation({
@@ -3185,15 +3420,45 @@ export function ScraperCategoriesPage() {
 // Get Value Modal (Gemini AI Ground Truth Extraction)
 // ---------------------------------------------------------------------------
 
+function toOcrViewerBox(b: ScraperBBox | null | undefined): OcrBoundingBox | null {
+  if (!b) return null;
+  return { x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2, confidence: 1, label: "" };
+}
+
+function fromOcrViewerBox(box: OcrBoundingBox): ScraperBBox {
+  return {
+    x1: Math.round(box.x1),
+    y1: Math.round(box.y1),
+    x2: Math.round(box.x2),
+    y2: Math.round(box.y2),
+  };
+}
+
 function GetValueModal({
   image,
+  categories,
   ocrType,
+  hasPrev,
+  hasNext,
+  onPrev,
+  onNext,
+  currentIndex,
+  totalCount,
   onClose,
+  onChangeCategory,
   onSaved,
 }: {
   image: ScraperImage;
+  categories: ScraperCategory[];
   ocrType?: string;
+  hasPrev?: boolean;
+  hasNext?: boolean;
+  onPrev?: () => void;
+  onNext?: () => void;
+  currentIndex?: number;
+  totalCount?: number;
   onClose: () => void;
+  onChangeCategory?: (categoryId: string | null) => void;
   onSaved: (updated: ScraperImage) => void;
 }) {
   const { message } = App.useApp();
@@ -3209,8 +3474,19 @@ function GetValueModal({
   const [bbox, setBbox] = useState<ScraperBBox | null>(image.gt_bbox ?? null);
   const [extractError, setExtractError] = useState<string | null>(null);
   const [usedModelTag, setUsedModelTag] = useState<string | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [cropView, setCropView] = useState(false);
 
   const gtError = validateGroundTruth(reviewedValue, ocrType);
+
+  const filteredCategory = useMemo(
+    () => categories.find((c) => c.name.trim().toLowerCase() === "filtered"),
+    [categories],
+  );
+  const garbageCategory = useMemo(
+    () => categories.find((c) => c.name.trim().toLowerCase() === "garbage"),
+    [categories],
+  );
 
   const promptsQuery = useQuery({
     queryKey: ["scraper", "prompts"],
@@ -3245,6 +3521,15 @@ function GetValueModal({
         (promptsQuery.data?.[0]?.prompt || ""));
 
   useEffect(() => {
+    setReviewedValue(image.ground_truth || "");
+    setBbox(image.gt_bbox ?? null);
+    setExtractError(null);
+    setUsedModelTag(null);
+    setZoom(1);
+    setCropView(false);
+    setImageLoading(true);
+    setPreviewFailed(false);
+
     let active = true;
     let objectUrl: string | undefined;
 
@@ -3291,11 +3576,16 @@ function GetValueModal({
   });
 
   const saveMutation = useMutation({
-    mutationFn: (gt: string) => updateImageGroundTruth(image.id, gt, bbox),
-    onSuccess: (updated) => {
+    mutationFn: ({ gt }: { gt: string; advance?: boolean }) =>
+      updateImageGroundTruth(image.id, gt, bbox),
+    onSuccess: (updated, vars) => {
       message.success("Ground truth saved to image row!");
       onSaved(updated);
-      onClose();
+      if (vars.advance && hasNext && onNext) {
+        onNext();
+      } else {
+        onClose();
+      }
     },
     onError: (err) => message.error(getApiErrorMessage(err)),
   });
@@ -3319,7 +3609,7 @@ function GetValueModal({
     });
   };
 
-  const handleSave = () => {
+  const handleSave = (advance = false) => {
     if (!reviewedValue.trim()) {
       message.warning("Ground truth value cannot be empty");
       return;
@@ -3328,7 +3618,7 @@ function GetValueModal({
       message.warning(gtError);
       return;
     }
-    saveMutation.mutate(reviewedValue.trim());
+    saveMutation.mutate({ gt: reviewedValue.trim(), advance });
   };
 
   const serverHasKey = Boolean(configQuery.data?.has_api_key);
@@ -3347,231 +3637,437 @@ function GetValueModal({
   return (
     <Modal
       title={
-        <div className="flex items-center gap-2">
-          <ThunderboltOutlined className="text-amber-500" />
-          <span>Get Ground Truth Value (Gemini AI)</span>
+        <div className="flex items-center justify-between pr-8">
+          <div className="flex items-center gap-2">
+            <ThunderboltOutlined className="text-amber-500" />
+            <span>Review &amp; Ground Truth</span>
+            {typeof currentIndex === "number" &&
+              typeof totalCount === "number" &&
+              currentIndex >= 0 && (
+                <Tag color="blue" className="text-xs">
+                  {currentIndex + 1} / {totalCount}
+                </Tag>
+              )}
+          </div>
+          <Space size={6}>
+            <Button
+              size="small"
+              icon={<LeftOutlined />}
+              disabled={!hasPrev}
+              onClick={onPrev}
+              title="Previous image"
+            >
+              Prev
+            </Button>
+            <Button
+              size="small"
+              icon={<RightOutlined />}
+              disabled={!hasNext}
+              onClick={onNext}
+              title="Next image"
+            >
+              Next
+            </Button>
+          </Space>
         </div>
       }
       open
       onCancel={onClose}
       maskClosable={false}
-      width={760}
+      width={1060}
       centered
       footer={
-        <div className="flex items-center justify-between">
-          <Button onClick={onClose}>Cancel</Button>
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <Space>
+            <Button onClick={onClose}>Close</Button>
+            <Button icon={<LeftOutlined />} disabled={!hasPrev} onClick={onPrev}>
+              Prev
+            </Button>
+            <Button icon={<RightOutlined />} disabled={!hasNext} onClick={onNext}>
+              Next
+            </Button>
+          </Space>
+          <Space>
+            {garbageCategory && onChangeCategory && (
+              <Button
+                danger
+                onClick={() => {
+                  onChangeCategory(garbageCategory.id);
+                  if (hasNext && onNext) onNext();
+                }}
+              >
+                Move to Garbage
+              </Button>
+            )}
+            {filteredCategory && onChangeCategory && (
+              <Button
+                onClick={() => {
+                  onChangeCategory(filteredCategory.id);
+                }}
+              >
+                Move to Filtered
+              </Button>
+            )}
             <Button
-              type="primary"
               disabled={!reviewedValue.trim() || Boolean(gtError)}
               loading={saveMutation.isPending}
-              onClick={handleSave}
+              onClick={() => handleSave(false)}
             >
               Save Ground Truth
             </Button>
+            {hasNext && (
+              <Button
+                type="primary"
+                disabled={!reviewedValue.trim() || Boolean(gtError)}
+                loading={saveMutation.isPending}
+                onClick={() => handleSave(true)}
+              >
+                Save &amp; Next
+              </Button>
+            )}
           </Space>
         </div>
       }
     >
-      <div className="space-y-4 pt-2">
-        {/* Top: Image thumbnail & info */}
-        <div className="flex gap-4 rounded-lg border bg-gray-50 p-3">
-          <div className="flex h-32 w-44 shrink-0 items-center justify-center overflow-hidden rounded bg-gray-200">
-            {imageLoading ? (
-              <Spin size="small" />
-            ) : previewUrl ? (
-              <div className="relative inline-block">
-                <img
-                  src={previewUrl}
-                  alt={image.alt_text ?? "Image to extract"}
-                  className="max-h-32 max-w-[176px] object-contain"
-                />
-                {/* bbox overlay — coords are pixels relative to the natural image
-                    size, mapped to percentages of the tightly-wrapped preview. */}
-                {bbox && image.width > 0 && image.height > 0 && (
-                  <div
-                    className="pointer-events-none absolute border-2 border-emerald-400 bg-emerald-400/10"
-                    style={{
-                      left: `${(bbox.x1 / image.width) * 100}%`,
-                      top: `${(bbox.y1 / image.height) * 100}%`,
-                      width: `${((bbox.x2 - bbox.x1) / image.width) * 100}%`,
-                      height: `${((bbox.y2 - bbox.y1) / image.height) * 100}%`,
-                    }}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 pt-2">
+        {/* Left Section: Image Preview with Zoom In / Zoom Out Controls & Bounding Box Tools */}
+        <div className="lg:col-span-7 flex flex-col">
+          <div className="flex h-[440px] w-full flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-900/5">
+            {/* Dedicated Preview Toolbar Header (does not overlap image) */}
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-200 bg-white/95 px-3 py-1.5">
+              <span className="text-[11px] font-medium text-slate-500">
+                {cropView && bbox ? "Cropped Region" : "Full Image"}
+              </span>
+              <div className="flex items-center gap-1">
+                <Tooltip title="Zoom Out">
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<ZoomOutOutlined />}
+                    disabled={zoom <= 0.5}
+                    onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))}
                   />
+                </Tooltip>
+                <span className="w-12 text-center text-xs font-mono font-semibold text-slate-700">
+                  {Math.round(zoom * 100)}%
+                </span>
+                <Tooltip title="Zoom In">
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<ZoomInOutlined />}
+                    disabled={zoom >= 4.0}
+                    onClick={() => setZoom((z) => Math.min(4.0, +(z + 0.25).toFixed(2)))}
+                  />
+                </Tooltip>
+                <Divider type="vertical" className="my-0 h-4" />
+                <Tooltip title="Reset Zoom to 1x">
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<UndoOutlined />}
+                    onClick={() => setZoom(1)}
+                  >
+                    1x
+                  </Button>
+                </Tooltip>
+                <Divider type="vertical" className="my-0 h-4" />
+                <Tooltip title={bbox ? (cropView ? "Show Full Image" : "View Only Cropped Bounding Box") : "No bounding box to crop"}>
+                  <Button
+                    size="small"
+                    type={cropView ? "primary" : "text"}
+                    icon={<ScissorOutlined />}
+                    disabled={!bbox}
+                    onClick={() => {
+                      setCropView((v) => !v);
+                      setZoom(1);
+                    }}
+                  >
+                    {cropView ? "Cropped" : "Crop View"}
+                  </Button>
+                </Tooltip>
+              </div>
+            </div>
+
+            <div className="relative flex flex-1 min-h-0 w-full items-center justify-center overflow-hidden p-2">
+              {imageLoading ? (
+                <Spin size="small" />
+              ) : previewUrl ? (
+                <OcrImageViewer
+                  className="h-full w-full"
+                  src={previewUrl}
+                  imageWidth={image.width}
+                  imageHeight={image.height}
+                  selected={toOcrViewerBox(bbox)}
+                  zoom={zoom}
+                  cropToSelected={cropView && Boolean(bbox)}
+                  autoCenterSelected={!cropView && Boolean(bbox)}
+                  onSelectedChange={(nextBox) => setBbox(fromOcrViewerBox(nextBox))}
+                />
+              ) : previewFailed ? (
+                <Typography.Text type="secondary" className="text-xs">
+                  Image preview unavailable
+                </Typography.Text>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="mt-1.5 flex items-center justify-between px-1 text-[11px] text-slate-500">
+            <span>Dimensions: {image.width ?? "—"} × {image.height ?? "—"}</span>
+            <span>
+              {cropView && bbox
+                ? "Showing cropped bounding box region (use +/- to zoom)"
+                : "Green rectangle highlights bounding box (drag box to move)"}
+            </span>
+          </div>
+
+          {/* Bounding Box Tool Container (Left Side) */}
+          <div className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 text-xs space-y-2">
+            <div className="flex items-center justify-between">
+              <Typography.Text type="secondary" className="font-medium">
+                Bounding Box Controls:
+              </Typography.Text>
+              <div className="flex items-center gap-1.5">
+                {bbox ? (
+                  <>
+                    <Tag color="blue" className="font-mono text-xs m-0">
+                      [{bbox.x1}, {bbox.y1}, {bbox.x2}, {bbox.y2}]
+                    </Tag>
+                    <Button
+                      size="small"
+                      danger
+                      type="text"
+                      onClick={() => {
+                        setBbox(null);
+                        setCropView(false);
+                      }}
+                    >
+                      Clear
+                    </Button>
+                  </>
+                ) : (
+                  <Button
+                    size="small"
+                    type="dashed"
+                    onClick={() => {
+                      const w = image.width > 0 ? image.width : 400;
+                      const h = image.height > 0 ? image.height : 300;
+                      setBbox({
+                        x1: Math.round(w * 0.25),
+                        y1: Math.round(h * 0.35),
+                        x2: Math.round(w * 0.75),
+                        y2: Math.round(h * 0.65),
+                      });
+                    }}
+                  >
+                    + Add Bounding Box
+                  </Button>
                 )}
               </div>
-            ) : previewFailed ? (
-              <Typography.Text type="secondary" className="text-xs">
-                Image preview unavailable
-              </Typography.Text>
-            ) : null}
+            </div>
+
+            {bbox && (
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <Space size="small">
+                  <span className="text-slate-500">X:</span>
+                  <InputNumber
+                    size="small"
+                    style={{ width: 72 }}
+                    value={bbox.x1}
+                    onChange={(val) => {
+                      if (typeof val !== "number") return;
+                      const w = bbox.x2 - bbox.x1;
+                      setBbox({ ...bbox, x1: val, x2: val + w });
+                    }}
+                  />
+                </Space>
+                <Space size="small">
+                  <span className="text-slate-500">Y:</span>
+                  <InputNumber
+                    size="small"
+                    style={{ width: 72 }}
+                    value={bbox.y1}
+                    onChange={(val) => {
+                      if (typeof val !== "number") return;
+                      const h = bbox.y2 - bbox.y1;
+                      setBbox({ ...bbox, y1: val, y2: val + h });
+                    }}
+                  />
+                </Space>
+              </div>
+            )}
           </div>
-          <div className="flex flex-1 flex-col justify-center space-y-1 text-xs">
-            <div>
-              <Typography.Text strong>Image ID: </Typography.Text>
-              <Typography.Text copyable={{ text: image.id }} code>
-                {image.id.slice(0, 16)}...
-              </Typography.Text>
+        </div>
+
+        {/* Right Section: Metadata, Gemini Extraction & Ground Truth Review */}
+        <div className="lg:col-span-5 space-y-3">
+          <div className="rounded-lg border bg-gray-50 p-2.5 text-xs space-y-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <Typography.Text strong>ID: </Typography.Text>
+                <Typography.Text copyable={{ text: image.id }} code>
+                  {image.id.slice(0, 14)}...
+                </Typography.Text>
+              </div>
+              <span className="text-slate-500">
+                {image.width}×{image.height}px
+              </span>
             </div>
             {image.alt_text && (
-              <div>
-                <Typography.Text strong>Alt Text: </Typography.Text>
+              <div className="truncate">
+                <Typography.Text strong>Alt: </Typography.Text>
                 <span>{image.alt_text}</span>
               </div>
             )}
-            {image.category_name && (
+            <div className="flex flex-wrap items-center gap-2">
+              {image.category_name && <Tag color="blue">{image.category_name}</Tag>}
+              <span>
+                <Typography.Text strong>Current GT: </Typography.Text>
+                {image.ground_truth ? (
+                  <Tag color="cyan">{image.ground_truth}</Tag>
+                ) : (
+                  <Typography.Text type="secondary">Not set</Typography.Text>
+                )}
+              </span>
+            </div>
+          </div>
+
+          {/* Prompt Selection & Model Selection */}
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div>
-                <Typography.Text strong>Category: </Typography.Text>
-                <Tag color="blue">{image.category_name}</Tag>
+                <label className="mb-1 block text-xs font-medium text-gray-700">
+                  Select Prompt:
+                </label>
+                <Select
+                  size="small"
+                  value={effectivePromptId || undefined}
+                  onChange={handlePromptSelect}
+                  loading={promptsQuery.isLoading}
+                  options={(promptsQuery.data ?? []).map((p) => ({
+                    label: p.name,
+                    value: p.id,
+                  }))}
+                  style={{ width: "100%" }}
+                />
               </div>
-            )}
-            <div>
-              <Typography.Text strong>Current Ground Truth: </Typography.Text>
-              {image.ground_truth ? (
-                <Tag color="cyan">{image.ground_truth}</Tag>
-              ) : (
-                <Typography.Text type="secondary">Not set</Typography.Text>
-              )}
-            </div>
-          </div>
-        </div>
 
-        {/* Prompt Selection & Model Selection */}
-        <div className="space-y-3">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-gray-700">
-                Select Prompt:
-              </label>
-              <Select
-                value={effectivePromptId || undefined}
-                onChange={handlePromptSelect}
-                loading={promptsQuery.isLoading}
-                options={(promptsQuery.data ?? []).map((p) => ({
-                  label: p.name,
-                  value: p.id,
-                }))}
-                style={{ width: "100%" }}
-              />
+              <div>
+                <label className="mb-1 block text-xs font-medium text-gray-700">
+                  Gemini Model:
+                </label>
+                <Select
+                  size="small"
+                  value={effectiveModel}
+                  onChange={(val) => setSelectedModel(val)}
+                  loading={configQuery.isLoading}
+                  options={modelOptions}
+                  style={{ width: "100%" }}
+                />
+              </div>
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-gray-700">
-                Gemini Model:
+              <label className="mb-1 block text-xs text-gray-500">
+                Prompt Instructions (customizable):
               </label>
-              <Select
-                value={effectiveModel}
-                onChange={(val) => setSelectedModel(val)}
-                loading={configQuery.isLoading}
-                options={modelOptions}
-                style={{ width: "100%" }}
+              <Input.TextArea
+                rows={2}
+                value={activePromptText}
+                onChange={(e) => setCustomPrompt(e.target.value)}
+                placeholder="Prompt to instruct Gemini..."
               />
             </div>
           </div>
 
-          <div>
-            <label className="mb-1 block text-xs text-gray-500">
-              Prompt Instructions (customizable):
-            </label>
+          {serverHasKey ? (
+            <div className="rounded border border-dashed bg-gray-50/50 px-2.5 py-1.5 text-xs">
+              <Tag color="success">Server API Key Configured</Tag>
+              <span className="ml-1 text-gray-500">
+                Uses server-side Gemini key.
+              </span>
+            </div>
+          ) : (
+            <div className="rounded border border-dashed bg-gray-50/50 p-2 text-xs space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="font-medium text-gray-700">Gemini API Key:</span>
+                <Typography.Link
+                  href="https://aistudio.google.com/app/apikey"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Get free API Key
+                </Typography.Link>
+              </div>
+              <Input.Password
+                size="small"
+                placeholder="Enter your Gemini API key (session only)"
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+              />
+            </div>
+          )}
+
+          <div className="flex items-center justify-between">
+            <Typography.Text type="secondary" className="text-xs">
+              Model: <Typography.Text code>{effectiveModel}</Typography.Text>
+            </Typography.Text>
+            <Button
+              type="primary"
+              size="small"
+              icon={<ThunderboltOutlined />}
+              loading={extractMutation.isPending}
+              onClick={handleExtract}
+            >
+              {extractMutation.isPending ? "Extracting..." : "Hit Gemini API"}
+            </Button>
+          </div>
+
+          {extractError && (
+            <Alert
+              type="error"
+              showIcon
+              closable
+              onClose={() => setExtractError(null)}
+              message="Gemini API Error"
+              description={extractError}
+            />
+          )}
+
+          {/* Response Review Section */}
+          <div className="space-y-1.5 rounded-lg border border-teal-200 bg-teal-50/40 p-3">
+            <div className="flex items-center justify-between">
+              <label className="text-sm font-semibold text-teal-900">
+                Review Ground Truth Value:
+              </label>
+              <Space size="small">
+                {usedModelTag && (
+                  <Tag color="geekblue">Model: {usedModelTag}</Tag>
+                )}
+                {bbox && <Tag color="green">bbox ✓</Tag>}
+                {reviewedValue && (
+                  <Tag color="purple">Ready to Save</Tag>
+                )}
+              </Space>
+            </div>
             <Input.TextArea
               rows={2}
-              value={activePromptText}
-              onChange={(e) => setCustomPrompt(e.target.value)}
-              placeholder="Prompt to instruct Gemini..."
+              value={reviewedValue}
+              onChange={(e) => setReviewedValue(e.target.value)}
+              placeholder="Enter or extract Ground Truth value..."
+              status={gtError ? "error" : undefined}
+              style={{ fontSize: 14, fontWeight: 500 }}
             />
+            {gtError ? (
+              <Typography.Text type="danger" className="block text-xs">
+                {gtError}
+              </Typography.Text>
+            ) : (
+              <Typography.Text type="secondary" className="block text-xs">
+                Edit if needed, then click &quot;Save Ground Truth&quot; or &quot;Save &amp; Next&quot;.
+              </Typography.Text>
+            )}
           </div>
-        </div>
-
-        {/* API Key setting — only shown when the server has no key configured.
-            The key is kept in component state only (never persisted to the browser). */}
-        {serverHasKey ? (
-          <div className="rounded border border-dashed p-2.5 text-xs bg-gray-50/50">
-            <Tag color="success">Server API Key Configured</Tag>
-            <span className="ml-1 text-gray-500">
-              Requests use the server-side Gemini key.
-            </span>
-          </div>
-        ) : (
-          <div className="rounded border border-dashed p-2.5 text-xs space-y-1.5 bg-gray-50/50">
-            <div className="flex items-center justify-between">
-              <span className="font-medium text-gray-700">Gemini API Key:</span>
-              <Typography.Link
-                href="https://aistudio.google.com/app/apikey"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                Get free API Key (Google AI Studio)
-              </Typography.Link>
-            </div>
-            <Input.Password
-              size="small"
-              placeholder="Enter your Gemini API key (used for this session only)"
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-            />
-          </div>
-        )}
-
-        {/* Action: Hit Gemini API Button */}
-        <div className="flex items-center justify-between">
-          <Typography.Text type="secondary" className="text-xs">
-            Using model: <Typography.Text code>{effectiveModel}</Typography.Text>
-          </Typography.Text>
-          <Button
-            type="primary"
-            icon={<ThunderboltOutlined />}
-            loading={extractMutation.isPending}
-            onClick={handleExtract}
-          >
-            {extractMutation.isPending ? "Extracting from Gemini..." : "Hit Gemini API"}
-          </Button>
-        </div>
-
-        {/* Error notification if extraction fails */}
-        {extractError && (
-          <Alert
-            type="error"
-            showIcon
-            closable
-            onClose={() => setExtractError(null)}
-            message="Gemini API Error"
-            description={extractError}
-          />
-        )}
-
-        {/* Response Review Section */}
-        <div className="space-y-1.5 rounded-lg border border-teal-200 bg-teal-50/40 p-3">
-          <div className="flex items-center justify-between">
-            <label className="text-sm font-semibold text-teal-900">
-              Review Extracted Value (Ground Truth):
-            </label>
-            <Space size="small">
-              {usedModelTag && (
-                <Tag color="geekblue">Model: {usedModelTag}</Tag>
-              )}
-              {bbox && <Tag color="green">bbox ✓</Tag>}
-              {reviewedValue && (
-                <Tag color="purple">Ready to Save</Tag>
-              )}
-            </Space>
-          </div>
-          <Input.TextArea
-            rows={2}
-            value={reviewedValue}
-            onChange={(e) => setReviewedValue(e.target.value)}
-            placeholder="Extracted value will appear here after hitting Gemini. You can review and edit before saving."
-            status={gtError ? "error" : undefined}
-            style={{ fontSize: 14, fontWeight: 500 }}
-          />
-          {gtError ? (
-            <Typography.Text type="danger" className="block text-xs">
-              {gtError}
-            </Typography.Text>
-          ) : (
-            <Typography.Text type="secondary" className="block text-xs">
-              Review and adjust the extracted value above, then click &quot;Save Ground Truth&quot; to save it on the row.
-            </Typography.Text>
-          )}
         </div>
       </div>
     </Modal>
@@ -3585,12 +4081,24 @@ function GetValueModal({
 function ImagePreviewModal({
   image,
   categories,
+  hasPrev,
+  hasNext,
+  onPrev,
+  onNext,
+  currentIndex,
+  totalCount,
   onClose,
   onChangeCategory,
   onDelete,
 }: {
   image: ScraperImage;
   categories: ScraperCategory[];
+  hasPrev?: boolean;
+  hasNext?: boolean;
+  onPrev?: () => void;
+  onNext?: () => void;
+  currentIndex?: number;
+  totalCount?: number;
   onClose: () => void;
   onChangeCategory: (categoryId: string | null) => void;
   onDelete: () => void;
@@ -3598,8 +4106,22 @@ function ImagePreviewModal({
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [previewFailed, setPreviewFailed] = useState(false);
+  const [zoom, setZoom] = useState(1);
+
+  const filteredCategory = useMemo(
+    () => categories.find((c) => c.name.trim().toLowerCase() === "filtered"),
+    [categories],
+  );
+  const garbageCategory = useMemo(
+    () => categories.find((c) => c.name.trim().toLowerCase() === "garbage"),
+    [categories],
+  );
 
   useEffect(() => {
+    setLoading(true);
+    setPreviewFailed(false);
+    setZoom(1);
+
     let active = true;
     let objectUrl: string | undefined;
 
@@ -3626,18 +4148,57 @@ function ImagePreviewModal({
 
   return (
     <Modal
-      title={image.alt_text || "Image Inspector"}
+      title={
+        <div className="flex items-center justify-between pr-8">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="truncate">{image.alt_text || "Image Inspector"}</span>
+            {typeof currentIndex === "number" &&
+              typeof totalCount === "number" &&
+              currentIndex >= 0 && (
+                <Tag color="blue" className="text-xs shrink-0">
+                  {currentIndex + 1} / {totalCount}
+                </Tag>
+              )}
+          </div>
+          <Space size={6} className="shrink-0">
+            <Button
+              size="small"
+              icon={<LeftOutlined />}
+              disabled={!hasPrev}
+              onClick={onPrev}
+            >
+              Prev
+            </Button>
+            <Button
+              size="small"
+              icon={<RightOutlined />}
+              disabled={!hasNext}
+              onClick={onNext}
+            >
+              Next
+            </Button>
+          </Space>
+        </div>
+      }
       open
       onCancel={onClose}
-      width={720}
+      width={1040}
       centered
       footer={
-        <div className="flex items-center justify-between">
-          <Popconfirm title="Delete this image?" onConfirm={onDelete}>
-            <Button danger icon={<DeleteOutlined />}>
-              Delete
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Space>
+            <Popconfirm title="Delete this image?" onConfirm={onDelete}>
+              <Button danger icon={<DeleteOutlined />}>
+                Delete
+              </Button>
+            </Popconfirm>
+            <Button icon={<LeftOutlined />} disabled={!hasPrev} onClick={onPrev}>
+              Prev
             </Button>
-          </Popconfirm>
+            <Button icon={<RightOutlined />} disabled={!hasNext} onClick={onNext}>
+              Next
+            </Button>
+          </Space>
           <Space>
             {image.source_url && (
               <Button
@@ -3648,31 +4209,93 @@ function ImagePreviewModal({
                 Open Source
               </Button>
             )}
-            <Button type="primary" onClick={onClose}>
-              Close
-            </Button>
+            {garbageCategory && (
+              <Button
+                danger
+                onClick={() => {
+                  onChangeCategory(garbageCategory.id);
+                  if (hasNext && onNext) onNext();
+                }}
+              >
+                Move to Garbage
+              </Button>
+            )}
+            {filteredCategory && (
+              <Button
+                type="primary"
+                onClick={() => {
+                  onChangeCategory(filteredCategory.id);
+                  if (hasNext && onNext) onNext();
+                }}
+              >
+                Move to Filtered
+              </Button>
+            )}
+            <Button onClick={onClose}>Close</Button>
           </Space>
         </div>
       }
     >
-      <div className="space-y-4">
-        <div className="flex min-h-[260px] max-h-[480px] items-center justify-center overflow-hidden rounded bg-gray-50 border p-2">
-          {loading ? (
-            <Spin tip="Loading image..." />
-          ) : previewUrl ? (
-            <img
-              src={previewUrl}
-              alt={image.alt_text ?? "Scraped image"}
-              className="max-h-[460px] w-auto max-w-full object-contain"
-            />
-          ) : previewFailed ? (
-            <Typography.Text type="secondary">
-              Preview unavailable
-            </Typography.Text>
-          ) : null}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 pt-2">
+        {/* Left Section: Image Preview with Zoom Controls */}
+        <div className="lg:col-span-7 flex flex-col">
+          <div className="flex h-[440px] w-full flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-900/5">
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-200 bg-white/95 px-3 py-1.5">
+              <span className="text-[11px] font-medium text-slate-500">
+                Full Image ({image.width}×{image.height}px)
+              </span>
+              <div className="flex items-center gap-1">
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<ZoomOutOutlined />}
+                  disabled={zoom <= 0.5}
+                  onClick={() => setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)))}
+                />
+                <span className="w-12 text-center text-xs font-mono font-semibold text-slate-700">
+                  {Math.round(zoom * 100)}%
+                </span>
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<ZoomInOutlined />}
+                  disabled={zoom >= 4.0}
+                  onClick={() => setZoom((z) => Math.min(4.0, +(z + 0.25).toFixed(2)))}
+                />
+                <Divider type="vertical" className="my-0 h-4" />
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<UndoOutlined />}
+                  onClick={() => setZoom(1)}
+                >
+                  1x
+                </Button>
+              </div>
+            </div>
+            <div className="relative flex flex-1 min-h-0 w-full items-center justify-center overflow-hidden p-2">
+              {loading ? (
+                <Spin tip="Loading image..." />
+              ) : previewUrl ? (
+                <OcrImageViewer
+                  className="h-full w-full"
+                  src={previewUrl}
+                  imageWidth={image.width}
+                  imageHeight={image.height}
+                  selected={toOcrViewerBox(image.gt_bbox)}
+                  zoom={zoom}
+                />
+              ) : previewFailed ? (
+                <Typography.Text type="secondary">
+                  Preview unavailable
+                </Typography.Text>
+              ) : null}
+            </div>
+          </div>
         </div>
 
-        <div className="space-y-2 text-sm">
+        {/* Right Section: Details, Category & Metadata */}
+        <div className="lg:col-span-5 space-y-3 text-sm">
           <div className="flex items-center gap-2">
             <span className="w-24 font-medium text-gray-500">Category:</span>
             <Select

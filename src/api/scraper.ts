@@ -5,6 +5,7 @@ import type {
   PromoteToDatabankResult,
   ScraperBBox,
   ScraperCategory,
+  ScraperDataset,
   ScraperFilterJob,
   ScraperFilterPrompt,
   ScraperImage,
@@ -14,9 +15,39 @@ import type {
   ScraperStats,
 } from "@/types/scraper";
 
-export async function getCategories(): Promise<ScraperCategory[]> {
+export async function getScraperDatasets(): Promise<ScraperDataset[]> {
+  const { data } = await apiClient.get<{ datasets: ScraperDataset[] }>(
+    "/v1/scraper/datasets",
+  );
+  return data.datasets;
+}
+
+export async function createScraperDataset(
+  name: string,
+  description?: string,
+): Promise<ScraperDataset> {
+  const { data } = await apiClient.post<ScraperDataset>("/v1/scraper/datasets", {
+    name,
+    description,
+  });
+  return data;
+}
+
+export async function batchAssignDataset(
+  imageIds: string[],
+  datasetId: string | null,
+): Promise<{ updated_count: number }> {
+  const { data } = await apiClient.post<{ updated_count: number }>(
+    "/v1/scraper/images/batch-dataset",
+    { image_ids: imageIds, dataset_id: datasetId },
+  );
+  return data;
+}
+
+export async function getCategories(datasetId?: string): Promise<ScraperCategory[]> {
   const { data } = await apiClient.get<{ categories: ScraperCategory[] }>(
     "/v1/scraper/categories",
+    { params: datasetId ? { dataset_id: datasetId } : undefined },
   );
   return data.categories;
 }
@@ -87,6 +118,7 @@ export async function stopSession(id: string): Promise<void> {
 export async function getImages(params?: {
   category_id?: string;
   session_id?: string;
+  dataset_id?: string;
   search?: string;
   has_ground_truth?: boolean;
   provider?: string;
@@ -157,8 +189,10 @@ export async function updateImageCategory(
   return data;
 }
 
-export async function getStats(): Promise<ScraperStats> {
-  const { data } = await apiClient.get<ScraperStats>("/v1/scraper/stats");
+export async function getStats(datasetId?: string): Promise<ScraperStats> {
+  const { data } = await apiClient.get<ScraperStats>("/v1/scraper/stats", {
+    params: datasetId ? { dataset_id: datasetId } : undefined,
+  });
   return data;
 }
 
@@ -263,6 +297,7 @@ export async function extractWithGemini(
 
 export async function startFilterJob(body: {
   category_id?: string;
+  dataset_id?: string;
   garbage_category_id?: string;
   valid_category_id?: string;
   image_ids?: string[];
