@@ -1635,17 +1635,23 @@ export function ScrapeDataPage() {
     onError: (err) => message.error(getApiErrorMessage(err)),
   });
 
-  // T8 — promote every labeled image in the active category.
+  // T8 — promote images in the active category (unlabeled allowed for Raw databanks).
   const promoteCategoryMutation = useMutation({
     mutationFn: async ({ categoryId, datasetId }: { categoryId: string; datasetId?: string }) => {
-      const { images: labeledImages, total: labeledTotal } = await getImages({
+      const targetDs = databankDatasets.find((d) => d.id === datasetId);
+      const isRawTarget =
+        Boolean(targetDs) &&
+        (targetDs?.dataset_type === "raw" ||
+          targetDs?.name.toLowerCase().includes("raw"));
+      const { images: candidateImages, total: candidateTotal } = await getImages({
         category_id: categoryId,
-        has_ground_truth: true,
+        dataset_id: activeDatasetId,
+        has_ground_truth: isRawTarget ? undefined : true,
         limit: PROMOTE_CATEGORY_CAP,
       });
-      const ids = labeledImages.map((i) => i.id);
+      const ids = candidateImages.map((i) => i.id);
       const result = await promoteToDatabank(ids, { dataset_id: datasetId });
-      return { result, labeledTotal, capped: labeledTotal > ids.length };
+      return { result, labeledTotal: candidateTotal, capped: candidateTotal > ids.length };
     },
     onSuccess: ({ result, capped }) => {
       const skippedNote =
@@ -2923,7 +2929,7 @@ export function ScrapeDataPage() {
               type="info"
               showIcon
               message="Promotion Requirements"
-              description="Only scraped images with valid ground truth labels are added as reviewed samples into the chosen databank dataset. Unlabeled images will be skipped automatically."
+              description="Raw Data Banks accept both unlabeled and labeled images. Labeled Data Banks require valid ground truth labels (unlabeled images will be skipped)."
             />
           </div>
         </Modal>
@@ -3676,6 +3682,7 @@ function GetValueModal({
       maskClosable={false}
       width={1060}
       centered
+      styles={{ body: { height: 560, overflowY: "auto" } }}
       footer={
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Space>
@@ -4184,6 +4191,7 @@ function ImagePreviewModal({
       onCancel={onClose}
       width={1040}
       centered
+      styles={{ body: { height: 520, overflowY: "auto" } }}
       footer={
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Space>

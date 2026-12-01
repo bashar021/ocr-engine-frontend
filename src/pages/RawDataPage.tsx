@@ -258,9 +258,10 @@ export function RawDataPage() {
   const [statusFilter, setStatusFilter] = useState<"all" | "unreviewed" | "reviewed">(
     (searchParams.get("status") as "all" | "unreviewed" | "reviewed") || "all",
   );
-  const [categoryFilter, setCategoryFilter] = useState<string>(
-    searchParams.get("category") || "all",
-  );
+  const [categoryFilter, setCategoryFilter] = useState<string>(() => {
+    const param = searchParams.get("category");
+    return !param || param === "all" ? "raw" : param;
+  });
   const [bboxFilter, setBboxFilter] = useState<BboxFilter>(
     (searchParams.get("has_bbox") as BboxFilter) || "all",
   );
@@ -435,13 +436,6 @@ export function RawDataPage() {
     };
 
     const tabs: { key: string; label: string; count: number }[] = [
-      {
-        key: "all",
-        label: "All Categories",
-        count: isFilteredActive
-          ? (samplesQuery.data?.total ?? 0)
-          : (dataset?.sample_count ?? dataset?.raw_pending_count ?? 0),
-      },
       {
         key: "raw",
         label: "Raw (Pending)",
@@ -1361,7 +1355,7 @@ export function RawDataPage() {
                 categoryFilter === "failed" ? "border-rose-500 ring-2 ring-rose-200" : ""
               }`}
               onClick={() => {
-                setCategoryFilter((prev) => (prev === "failed" ? "all" : "failed"));
+                setCategoryFilter((prev) => (prev === "failed" ? "raw" : "failed"));
                 setPage(1);
               }}
             >
