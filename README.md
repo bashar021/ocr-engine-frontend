@@ -2,6 +2,15 @@
 
 React + TypeScript dashboard for the OCR Engine model registry.
 
+## Architecture
+
+```mermaid
+flowchart LR
+    UI[React 19 + Ant Design] --> TQ[TanStack Query / Table]
+    TQ -->|/v1 proxy| API[OCR Engine API :8000]
+    TQ -.->|dev/test| MSW[MSW Mock Handlers]
+```
+
 ## Stack
 
 - Vite + React 19 + TypeScript
